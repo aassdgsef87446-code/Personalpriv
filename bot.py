@@ -38,7 +38,7 @@ REQUIRED_FILES = {
 
 def check_startup_requirements():
     print("📋 ========================================================")
-    print("        TELEGRAM BOT - STARTUP VERIFICATION (IST)         ")
+    print("        TELEGRAM BOT - STARTUP VERIFICATION (12H IST)       ")
     print("============================================================")
 
     base_dir = os.path.dirname(os.path.abspath(__file__))
@@ -74,7 +74,7 @@ def check_startup_requirements():
         with open(env_path, "r", encoding="utf-8") as f:
             env_content = f.read()
     else:
-        print("  🟡 .env Configuration File -> NOT FOUND (Checking Railway/OS env)")
+        print("  🟡 .env Configuration File -> NOT FOUND (Using Railway/OS env)")
         env_content = ""
 
     token_found = bool(os.getenv("TELEGRAM_BOT_TOKEN", "").strip())
@@ -150,21 +150,27 @@ import aadhaar_engine
 from aadhaar_engine import user_page_registry
 import database as db_module
 from firebase_batch import (
+    DEFAULT_COUNTRY_IST,
+    DEFAULT_LATITUDE_IST,
     DEFAULT_LOCATION_IST,
+    DEFAULT_LONGITUDE_IST,
     IST,
     AutoFirebaseBatchRunner,
     ist_meta_line,
-    now_ist_str,
+    now_ist_12h_str,
     parse_firebase_links,
 )
 
 TOKEN = os.getenv("TELEGRAM_BOT_TOKEN")
 if not TOKEN:
-    print(f"[{now_ist_str()}] ❌ Error: TELEGRAM_BOT_TOKEN is not defined in the environment or .env file.")
+    print(f"[{now_ist_12h_str()}] ❌ Error: TELEGRAM_BOT_TOKEN is not defined in the environment or .env file.")
     sys.exit(1)
 
 DEVELOPER_USERNAME = os.getenv("DEVELOPER_USERNAME", "mr_pbail")
 LOCATION_IST = os.getenv("LOCATION_IST", DEFAULT_LOCATION_IST).strip() or DEFAULT_LOCATION_IST
+LATITUDE_IST = os.getenv("LATITUDE_IST", DEFAULT_LATITUDE_IST).strip() or DEFAULT_LATITUDE_IST
+LONGITUDE_IST = os.getenv("LONGITUDE_IST", DEFAULT_LONGITUDE_IST).strip() or DEFAULT_LONGITUDE_IST
+COUNTRY_IST = os.getenv("COUNTRY_IST", DEFAULT_COUNTRY_IST).strip() or DEFAULT_COUNTRY_IST
 
 ADMIN_IDS_RAW = os.getenv("ADMIN_IDS")
 if not ADMIN_IDS_RAW:
@@ -204,7 +210,7 @@ import stats_manager
 
 class BotExceptionHandler(telebot.ExceptionHandler):
     def handle(self, exception):
-        print(f"[{now_ist_str()} | {LOCATION_IST}] ⚠️ [TELEBOT EXCEPTION] Handled seamlessly: {exception}")
+        print(f"[{now_ist_12h_str()} | {LOCATION_IST}] ⚠️ [TELEBOT EXCEPTION] Handled seamlessly: {exception}")
         if "getaddrinfo failed" in str(exception) or "NewConnectionError" in str(exception) or "Max retries exceeded" in str(exception):
             time.sleep(5)
         return True
@@ -288,9 +294,21 @@ FB_BATCH_STATE = {
     "firebase_dbs": [],
     "batch_size": 5,
     "location": LOCATION_IST,
+    "latitude": LATITUDE_IST,
+    "longitude": LONGITUDE_IST,
+    "country": COUNTRY_IST,
     "is_running": False,
     "future": None,
 }
+
+
+def meta_line() -> str:
+    return ist_meta_line(
+        FB_BATCH_STATE["location"],
+        FB_BATCH_STATE["latitude"],
+        FB_BATCH_STATE["longitude"],
+        FB_BATCH_STATE["country"],
+    )
 
 
 def is_owner(chat_id):
@@ -372,7 +390,7 @@ def send_force_join_welcome(chat_id, message_id=None, verification_failed=False)
             "━━━━━━━━━━━━━━━━━━━━━━\n"
             "Aapne abhi tak required <b>Channel</b> aur <b>Group</b> dono join nahi kiye.\n\n"
             "👇 Pehle dono join karein, phir <b>Verify Membership</b> button dabayein.\n"
-            f"{ist_meta_line(FB_BATCH_STATE['location'])}"
+            f"{meta_line()}"
         )
     else:
         text = (
@@ -384,7 +402,7 @@ def send_force_join_welcome(chat_id, message_id=None, verification_failed=False)
             "3️⃣ <b>Verify Membership</b> button dabayein\n"
             "━━━━━━━━━━━━━━━━━━━━━━\n"
             "⚡ Verification ke baad aap bot ke saare features use kar sakte hain.\n"
-            f"{ist_meta_line(FB_BATCH_STATE['location'])}"
+            f"{meta_line()}"
         )
     markup = get_force_join_markup()
     if message_id:
@@ -406,7 +424,7 @@ def send_banned_notice(chat_id):
         "🚫 <b>Access Denied</b>\n━━━━━━━━━━━━━━━━━━━━━━\n"
         "Aap is bot se permanently banned hain.\n"
         "Contact owner agar ye galti lag rahi ho.\n"
-        f"{ist_meta_line(FB_BATCH_STATE['location'])}",
+        f"{meta_line()}",
         parse_mode="HTML",
     )
 
@@ -416,7 +434,7 @@ def send_maintenance_notice(chat_id):
         chat_id,
         "🛠 <b>Maintenance Mode Active</b>\n━━━━━━━━━━━━━━━━━━━━━━\n"
         "Bot abhi maintenance me hai. Kripya thodi der baad try karein.\n"
-        f"{ist_meta_line(FB_BATCH_STATE['location'])}",
+        f"{meta_line()}",
         parse_mode="HTML",
     )
 
@@ -471,11 +489,11 @@ def get_ui_card(step_num, title, description, target=None, show_tip=True):
     if show_tip:
         body += (
             "━━━━━━━━━━━━━━━━━━━━━━\n"
-            f"{ist_meta_line(FB_BATCH_STATE['location'])}\n"
+            f"{meta_line()}\n"
             "💡 <i>Tip: Send <b>/cancel</b> to abort.</i>"
         )
     else:
-        body += f"━━━━━━━━━━━━━━━━━━━━━━\n{ist_meta_line(FB_BATCH_STATE['location'])}"
+        body += f"━━━━━━━━━━━━━━━━━━━━━━\n{meta_line()}"
 
     return body
 
@@ -522,7 +540,7 @@ def send_zero_credits_dashboard(chat_id, message_id=None):
         "🔗 <b>Your Invite Link:</b>\n"
         f"<code>{referral_link}</code>\n\n"
         "━━━━━━━━━━━━━━━━━━━━━━\n"
-        f"{ist_meta_line(FB_BATCH_STATE['location'])}\n"
+        f"{meta_line()}\n"
         "💬 Admin/Developer se credits lene ke liye niche direct click karein."
     )
 
@@ -552,7 +570,7 @@ def send_welcome_dashboard(chat_id, message_id=None):
         "👋 <b>Welcome to the BOT!</b>\n"
         "Extract details and generate decrypted PDFs instantly.\n"
         f"{credits_info}\n"
-        f"{ist_meta_line(FB_BATCH_STATE['location'])}\n\n"
+        f"{meta_line()}\n\n"
         "⚡ <b>Select an option below to begin:</b>"
     )
     markup = types.InlineKeyboardMarkup(row_width=2)
@@ -675,7 +693,7 @@ def get_admin_dashboard_markup():
     btn_add_fb = types.InlineKeyboardButton("🔗 Add Firebase URLs", callback_data="admin_add_firebase")
     btn_clear_fb = types.InlineKeyboardButton("🗑️ Clear Firebase", callback_data="admin_clear_firebase")
     btn_run_fb = types.InlineKeyboardButton(fb_btn_text, callback_data="admin_auto_fb_batch")
-    btn_set_loc = types.InlineKeyboardButton("📍 Set IST Location", callback_data="admin_set_fb_location")
+    btn_set_loc = types.InlineKeyboardButton("📍 Set IN Location", callback_data="admin_set_fb_location")
 
     markup.add(btn_toggle_mode, btn_toggle_maint)
     markup.add(btn_set_def_credits, btn_sys_settings)
@@ -695,7 +713,7 @@ def send_admin_dashboard(chat_id):
         f"{stats_manager.get_stats_summary(user_states)}\n"
         f"🔥 <b>Firebase Batch DBs:</b> <code>{len(FB_BATCH_STATE['firebase_dbs'])}</code> "
         f"(Batch: <code>{FB_BATCH_STATE['batch_size']}</code>)\n"
-        f"{ist_meta_line(FB_BATCH_STATE['location'])}"
+        f"{meta_line()}"
     )
     markup = get_admin_dashboard_markup()
     bot.send_message(chat_id, summary, reply_markup=markup, parse_mode="HTML")
@@ -722,7 +740,7 @@ def handle_admin_callbacks(call):
             f"{stats_manager.get_stats_summary(user_states)}\n"
             f"🔥 <b>Firebase Batch DBs:</b> <code>{len(FB_BATCH_STATE['firebase_dbs'])}</code> "
             f"(Batch: <code>{FB_BATCH_STATE['batch_size']}</code>)\n"
-            f"{ist_meta_line(FB_BATCH_STATE['location'])}"
+            f"{meta_line()}"
         )
         markup = get_admin_dashboard_markup()
         try:
@@ -738,7 +756,7 @@ def handle_admin_callbacks(call):
             chat_id,
             "🔗 <b>Add Firebase RTDB URLs</b>\n\n"
             "Send one or more <code>firebaseio.com</code> / <code>firebasedatabase.app</code> URLs.\n"
-            f"{ist_meta_line(FB_BATCH_STATE['location'])}\n\n"
+            f"{meta_line()}\n\n"
             "Type <b>Cancel</b> to abort.",
             reply_markup=cancel_markup,
             parse_mode="HTML",
@@ -748,7 +766,7 @@ def handle_admin_callbacks(call):
         FB_BATCH_STATE["firebase_dbs"].clear()
         bot.send_message(
             chat_id,
-            f"🗑️ <b>All Firebase batch URLs cleared.</b>\n{ist_meta_line(FB_BATCH_STATE['location'])}",
+            f"🗑️ <b>All Firebase batch URLs cleared.</b>\n{meta_line()}",
             parse_mode="HTML",
         )
 
@@ -758,8 +776,8 @@ def handle_admin_callbacks(call):
         cancel_markup.add("Cancel")
         bot.send_message(
             chat_id,
-            "📍 <b>Set IST Location Tag</b>\n\n"
-            "Enter the location label to display alongside IST timestamps:\n\n"
+            "📍 <b>Set India Location / Coordinates</b>\n\n"
+            "Send location (e.g. <code>India</code>) or <code>Location | Lat | Lon</code> (e.g. <code>India | 20.5937 | 78.9629</code>):\n\n"
             "Type <b>Cancel</b> to abort.",
             reply_markup=cancel_markup,
             parse_mode="HTML",
@@ -773,7 +791,7 @@ def handle_admin_callbacks(call):
                 fut.cancel()
             bot.send_message(
                 chat_id,
-                f"🛑 <b>Auto Firebase Batch stopped.</b>\n{ist_meta_line(FB_BATCH_STATE['location'])}",
+                f"🛑 <b>Auto Firebase Batch stopped.</b>\n{meta_line()}",
                 parse_mode="HTML",
                 reply_markup=get_admin_dashboard_markup(),
             )
@@ -782,7 +800,7 @@ def handle_admin_callbacks(call):
         if not FB_BATCH_STATE["firebase_dbs"]:
             bot.send_message(
                 chat_id,
-                f"❌ Please add at least one Firebase URL first via <b>Add Firebase URLs</b>.\n{ist_meta_line(FB_BATCH_STATE['location'])}",
+                f"❌ Please add at least one Firebase URL first via <b>Add Firebase URLs</b>.\n{meta_line()}",
                 parse_mode="HTML",
             )
             return
@@ -790,7 +808,7 @@ def handle_admin_callbacks(call):
         FB_BATCH_STATE["is_running"] = True
         status_msg = bot.send_message(
             chat_id,
-            f"⚡ <b>Starting Auto Firebase Batch...</b>\n{ist_meta_line(FB_BATCH_STATE['location'])}",
+            f"⚡ <b>Starting Auto Firebase Batch...</b>\n{meta_line()}",
             parse_mode="HTML",
             reply_markup=get_admin_dashboard_markup(),
         )
@@ -804,6 +822,9 @@ def handle_admin_callbacks(call):
                     firebase_dbs=list(FB_BATCH_STATE["firebase_dbs"]),
                     batch_size=FB_BATCH_STATE["batch_size"],
                     location=FB_BATCH_STATE["location"],
+                    latitude=FB_BATCH_STATE["latitude"],
+                    longitude=FB_BATCH_STATE["longitude"],
+                    country=FB_BATCH_STATE["country"],
                     reply_markup=get_admin_dashboard_markup(),
                 )
                 summary = await runner.run(lambda: FB_BATCH_STATE["is_running"])
@@ -825,7 +846,7 @@ def handle_admin_callbacks(call):
                         f"━━━━━━━━━━━━━━━━━━━━\n"
                         f"{body}\n"
                         f"━━━━━━━━━━━━━━━━━━━━\n"
-                        f"{ist_meta_line(FB_BATCH_STATE['location'])}",
+                        f"{meta_line()}",
                         parse_mode="HTML",
                         reply_markup=get_admin_dashboard_markup(),
                     )
@@ -837,7 +858,7 @@ def handle_admin_callbacks(call):
                 await asyncio.to_thread(
                     lambda: bot.send_message(
                         chat_id,
-                        f"❌ <b>Auto Firebase Batch Error:</b> <code>{esc(exc)}</code>\n{ist_meta_line(FB_BATCH_STATE['location'])}",
+                        f"❌ <b>Auto Firebase Batch Error:</b> <code>{esc(exc)}</code>\n{meta_line()}",
                         parse_mode="HTML",
                         reply_markup=get_admin_dashboard_markup(),
                     )
@@ -855,7 +876,7 @@ def handle_admin_callbacks(call):
             f"⚡ Max Concurrency:  <b>{max_concurrent} tasks</b>\n"
             f"📦 FB Batch Size:   <b>{FB_BATCH_STATE['batch_size']}</b>\n"
             "━━━━━━━━━━━━━━━━━━━━━━\n"
-            f"{ist_meta_line(FB_BATCH_STATE['location'])}\n"
+            f"{meta_line()}\n"
             "Choose a setting to adjust below:"
         )
         markup = types.InlineKeyboardMarkup(row_width=2)
@@ -910,7 +931,7 @@ def handle_admin_callbacks(call):
                     f"  └─ 🔓 Password: <code>{pwd}</code>\n"
                     f"──────────────────────\n"
                 )
-        msg_text += f"━━━━━━━━━━━━━━━━━━━━━━\n{ist_meta_line(FB_BATCH_STATE['location'])}"
+        msg_text += f"━━━━━━━━━━━━━━━━━━━━━━\n{meta_line()}"
         markup = types.InlineKeyboardMarkup(row_width=2)
         btn_refresh = types.InlineKeyboardButton("🔄 Refresh Feed", callback_data="admin_view_recent_cracks")
         btn_back = types.InlineKeyboardButton("🔙 Back to Dashboard", callback_data="admin_stats")
@@ -924,7 +945,7 @@ def handle_admin_callbacks(call):
         current_mode = stats_manager.get_bot_mode()
         new_mode = "paid" if current_mode == "free" else "free"
         stats_manager.set_bot_mode(new_mode)
-        summary = f"{stats_manager.get_stats_summary(user_states)}\n{ist_meta_line(FB_BATCH_STATE['location'])}"
+        summary = f"{stats_manager.get_stats_summary(user_states)}\n{meta_line()}"
         markup = get_admin_dashboard_markup()
         try:
             bot.edit_message_text(chat_id=chat_id, message_id=call.message.message_id, text=summary, reply_markup=markup, parse_mode="HTML")
@@ -939,7 +960,7 @@ def handle_admin_callbacks(call):
             bot.answer_callback_query(call.id, text=f"Maintenance mode {status}", show_alert=True)
         except Exception:
             pass
-        summary = f"{stats_manager.get_stats_summary(user_states)}\n{ist_meta_line(FB_BATCH_STATE['location'])}"
+        summary = f"{stats_manager.get_stats_summary(user_states)}\n{meta_line()}"
         markup = get_admin_dashboard_markup()
         try:
             bot.edit_message_text(chat_id=chat_id, message_id=call.message.message_id, text=summary, reply_markup=markup, parse_mode="HTML")
@@ -960,10 +981,10 @@ def handle_admin_callbacks(call):
                 f"  ├─ Telegram API:  <code>{tg_ms} ms</code>\n"
                 f"  └─ MongoDB:       <code>{db_ms} ms</code>\n"
                 "━━━━━━━━━━━━━━━━━━━━━━\n"
-                f"{ist_meta_line(FB_BATCH_STATE['location'])}"
+                f"{meta_line()}"
             )
         except Exception as e:
-            ping_text = f"❌ Ping failed: <code>{esc(e)}</code>\n{ist_meta_line(FB_BATCH_STATE['location'])}"
+            ping_text = f"❌ Ping failed: <code>{esc(e)}</code>\n{meta_line()}"
         markup = types.InlineKeyboardMarkup()
         markup.add(types.InlineKeyboardButton("🔙 Back to Panel", callback_data="admin_stats"))
         try:
@@ -1019,7 +1040,7 @@ def handle_admin_callbacks(call):
 
         if report_path and os.path.exists(report_path):
             with open(report_path, "rb") as f:
-                bot.send_document(chat_id, f, caption=f"📂 <b>Database Log</b>\n{ist_meta_line(FB_BATCH_STATE['location'])}")
+                bot.send_document(chat_id, f, caption=f"📂 <b>Database Log</b>\n{meta_line()}")
             try:
                 os.remove(report_path)
             except Exception:
@@ -1037,7 +1058,7 @@ def handle_admin_callbacks(call):
         else:
             users_file = os.path.join(os.path.dirname(os.path.abspath(__file__)), "users_list.txt")
             with open(users_file, "w", encoding="utf-8") as f:
-                f.write(f"🔒 REGISTERED BOT USERS REPORT ({len(users)} total) | {now_ist_str()} | {FB_BATCH_STATE['location']}\n")
+                f.write(f"🔒 REGISTERED BOT USERS REPORT ({len(users)} total) | {now_ist_12h_str()} | {FB_BATCH_STATE['location']}\n")
                 f.write("============================================================\n\n")
                 for idx, u in enumerate(users, 1):
                     if isinstance(u, dict):
@@ -1062,7 +1083,7 @@ def handle_admin_callbacks(call):
         log_path = stats_manager.get_error_log_file_path()
         if log_path and os.path.exists(log_path):
             with open(log_path, "rb") as f:
-                bot.send_document(chat_id, f, caption=f"⚠️ <b>User Error Logs</b>\n{ist_meta_line(FB_BATCH_STATE['location'])}")
+                bot.send_document(chat_id, f, caption=f"⚠️ <b>User Error Logs</b>\n{meta_line()}")
         else:
             bot.send_message(chat_id, "✅ No user errors have been logged yet or log file is empty.", parse_mode="HTML")
 
@@ -1117,7 +1138,7 @@ def handle_admin_callbacks(call):
                 msg_text += f"🆔 User ID: <code>{u}</code>\n──────────────────────\n\n"
 
         msg_text += "━━━━━━━━━━━━━━━━━━━━━━\n"
-        msg_text += f"Total registered users: <b>{total_users}</b>\n{ist_meta_line(FB_BATCH_STATE['location'])}"
+        msg_text += f"Total registered users: <b>{total_users}</b>\n{meta_line()}"
 
         markup = types.InlineKeyboardMarkup(row_width=2)
         nav_buttons = []
@@ -1167,7 +1188,7 @@ def handle_admin_callbacks(call):
                     except Exception:
                         msg_text += f"▪️ <code>{line}</code>\n──────────────────────\n"
 
-                msg_text += f"━━━━━━━━━━━━━━━━━━━━━━\n{ist_meta_line(FB_BATCH_STATE['location'])}"
+                msg_text += f"━━━━━━━━━━━━━━━━━━━━━━\n{meta_line()}"
             except Exception as e:
                 msg_text = f"❌ <b>Error reading log file:</b> <code>{e}</code>"
 
@@ -1376,7 +1397,7 @@ def handle_profile(message):
         f"  ├─ <b>Credit Balance:</b> <b>{credits_str}</b>\n"
         f"  └─ <b>Success Checked:</b> <code>{success_count} ✅</code>\n"
         "━━━━━━━━━━━━━━━━━━━━━━\n"
-        f"{ist_meta_line(FB_BATCH_STATE['location'])}"
+        f"{meta_line()}"
     )
     bot.send_message(chat_id, profile_text, parse_mode="HTML")
 
@@ -1407,7 +1428,7 @@ def handle_refer(message):
         f"<code>{referral_link}</code>\n\n"
         f"👥 <b>Total Referrals:</b> <code>{referred_count} joined</code>\n"
         "━━━━━━━━━━━━━━━━━━━━━━\n"
-        f"{ist_meta_line(FB_BATCH_STATE['location'])}\n"
+        f"{meta_line()}\n"
         "💡 <i>Tip: Click the link above to copy it and share.</i>"
     )
     bot.send_message(chat_id, refer_text, parse_mode="HTML")
@@ -1436,7 +1457,7 @@ def handle_ping(message):
     tg_ms = int((time.time() - tg_start) * 1000)
     bot.send_message(
         chat_id,
-        f"🏓 <b>Pong!</b>\nTelegram: <code>{tg_ms} ms</code>\nMongoDB: <code>{db_ms} ms</code>\n{ist_meta_line(FB_BATCH_STATE['location'])}",
+        f"🏓 <b>Pong!</b>\nTelegram: <code>{tg_ms} ms</code>\nMongoDB: <code>{db_ms} ms</code>\n{meta_line()}",
         parse_mode="HTML",
     )
 
@@ -1486,7 +1507,7 @@ def perform_broadcast(message):
         f"❌ <b>Failed / Blocked:</b> <code>{failed}</code>\n"
         f"⏱ <b>Time Taken:</b> <code>{elapsed} sec</code>\n"
         "━━━━━━━━━━━━━━━━━━━━━━\n"
-        f"{ist_meta_line(FB_BATCH_STATE['location'])}"
+        f"{meta_line()}"
     )
     bot.send_message(admin_chat_id, report, parse_mode="HTML")
 
@@ -1556,7 +1577,7 @@ def handle_all(message):
         user_states[chat_id] = {"step": "IDLE"}
         bot.send_message(
             chat_id,
-            f"✅ Added <b>{added}</b> Firebase DB(s). Total loaded: <b>{len(FB_BATCH_STATE['firebase_dbs'])}</b>\n{ist_meta_line(FB_BATCH_STATE['location'])}",
+            f"✅ Added <b>{added}</b> Firebase DB(s). Total loaded: <b>{len(FB_BATCH_STATE['firebase_dbs'])}</b>\n{meta_line()}",
             parse_mode="HTML",
             reply_markup=types.ReplyKeyboardRemove(),
         )
@@ -1569,11 +1590,16 @@ def handle_all(message):
             bot.send_message(chat_id, "❌ Action cancelled.", reply_markup=types.ReplyKeyboardRemove())
             send_admin_dashboard(chat_id)
             return
-        FB_BATCH_STATE["location"] = text
+        parts = [p.strip() for p in text.split("|")]
+        FB_BATCH_STATE["location"] = parts[0] or DEFAULT_LOCATION_IST
+        if len(parts) >= 2 and parts[1]:
+            FB_BATCH_STATE["latitude"] = parts[1]
+        if len(parts) >= 3 and parts[2]:
+            FB_BATCH_STATE["longitude"] = parts[2]
         user_states[chat_id] = {"step": "IDLE"}
         bot.send_message(
             chat_id,
-            f"✅ Location updated.\n{ist_meta_line(FB_BATCH_STATE['location'])}",
+            f"✅ Location & coordinates updated.\n{meta_line()}",
             parse_mode="HTML",
             reply_markup=types.ReplyKeyboardRemove(),
         )
@@ -1777,7 +1803,7 @@ def handle_all(message):
                 f"🆔 <b>EID:</b> <code>{eid}</code>\n"
                 f"🔢 <b>Document ID:</b> <code>{uid}</code>\n"
                 f"🔑 <b>Password:</b> <code>{password}</code>\n\n"
-                f"{ist_meta_line(FB_BATCH_STATE['location'])}\n"
+                f"{meta_line()}\n"
                 "⚡ <i>Data and PDF retrieved instantly from your personal chat history without OTPs.</i>"
             )
             bot.send_message(chat_id, cached_text, parse_mode="HTML")
@@ -1895,7 +1921,7 @@ def handle_all(message):
                     f"🆔 <b>EID:</b> <code>{eid}</code>\n"
                     f"🔢 <b>Document ID:</b> <code>{uid}</code>\n"
                     f"🔑 <b>Password:</b> <code>{password}</code>\n\n"
-                    f"{ist_meta_line(FB_BATCH_STATE['location'])}\n"
+                    f"{meta_line()}\n"
                     "⚡ <i>Data and PDF retrieved instantly from your personal chat history without OTPs.</i>"
                 )
                 bot.send_message(chat_id, cached_text, parse_mode="HTML")
@@ -1949,7 +1975,7 @@ def handle_all(message):
                     f"🆔 <b>EID:</b> <code>{eid}</code>\n"
                     f"🔢 <b>Document ID:</b> <code>{uid}</code>\n"
                     f"🔑 <b>Password:</b> <code>{password}</code>\n\n"
-                    f"{ist_meta_line(FB_BATCH_STATE['location'])}\n"
+                    f"{meta_line()}\n"
                     "⚡ <i>Data and PDF retrieved instantly from your personal chat history without OTPs.</i>"
                 )
                 bot.send_message(chat_id, cached_text, parse_mode="HTML")
@@ -1991,7 +2017,7 @@ def handle_all(message):
                     f"📞 <b>EID:</b> <code>{eid_num}</code>\n"
                     f"🔢 <b>Document ID:</b> <code>{uid}</code>\n"
                     f"🔑 <b>Password:</b> <code>{password}</code>\n\n"
-                    f"{ist_meta_line(FB_BATCH_STATE['location'])}\n"
+                    f"{meta_line()}\n"
                     "⚡ <i>Data and PDF retrieved instantly from your personal chat history without OTPs.</i>"
                 )
                 bot.send_message(chat_id, cached_text, parse_mode="HTML")
@@ -2034,7 +2060,7 @@ async def execute_and_reset(chat_id, name, num, dob, user_info=None):
                     "━━━━━━━━━━━━━━━━━━━━━━\n"
                     "Server limit ki wajah se, bot abhi cooldown period me hai.\n\n"
                     f"🕒 Kripya <b>{remaining_seconds} seconds</b> ke baad phir se try karein.\n"
-                    f"{ist_meta_line(FB_BATCH_STATE['location'])}"
+                    f"{meta_line()}"
                 )
                 bot.send_message(chat_id, cooldown_msg, parse_mode="HTML")
                 user_states[chat_id] = {"step": "IDLE"}
@@ -2060,7 +2086,7 @@ async def execute_and_reset(chat_id, name, num, dob, user_info=None):
 
 
 def cleanup_temp_files():
-    print(f"[{now_ist_str()}] 🧹 [CLEANUP] Sweeping residual temporary files...")
+    print(f"[{now_ist_12h_str()}] 🧹 [CLEANUP] Sweeping residual temporary files...")
     import shutil
 
     prefixes = ["temp_captcha_", "cap_ui_", "cap_um_"]
@@ -2094,7 +2120,7 @@ if __name__ == "__main__":
 
     threading.Thread(target=run_loop, args=(loop,), daemon=True).start()
 
-    print(f"[{now_ist_str()} | {LOCATION_IST}] 🔐 Verifying force-join targets (bot must be admin in both):")
+    print(f"[{now_ist_12h_str()} | {LOCATION_IST}] 🔐 Verifying force-join targets (bot must be admin in both):")
     for label, target in [("Channel", REQUIRED_CHANNELS[0] if REQUIRED_CHANNELS else None), ("Group", REQUIRED_GROUPS[0] if REQUIRED_GROUPS else None)]:
         if not target:
             print(f"  🔴 {label} ID missing in .env")
@@ -2108,7 +2134,7 @@ if __name__ == "__main__":
         except Exception as e:
             print(f"  🔴 {label} {target} unreachable: {e}")
 
-    print(f"[{now_ist_str()} | {LOCATION_IST}] 🤖 Bot is now LIVE.")
+    print(f"[{now_ist_12h_str()} | {LOCATION_IST}] 🤖 Bot is now LIVE.")
 
     while True:
         try:
@@ -2124,8 +2150,8 @@ if __name__ == "__main__":
         except Exception as e:
             err_str = str(e)
             if "409" in err_str or "Conflict" in err_str:
-                print(f"[{now_ist_str()}] ⚠️ [CONFLICT 409]: Releasing socket conflict. Quick retry in 3s...")
+                print(f"[{now_ist_12h_str()}] ⚠️ [CONFLICT 409]: Releasing socket conflict. Quick retry in 3s...")
                 time.sleep(3)
             else:
-                print(f"[{now_ist_str()}] ⚠️ Polling Exception: {e}")
+                print(f"[{now_ist_12h_str()}] ⚠️ Polling Exception: {e}")
                 time.sleep(2)
