@@ -1,0 +1,332 @@
+import asyncio
+import html
+import os
+import re
+import time
+from datetime import datetime, timedelta, timezone
+
+import aiohttp
+from aiogram import types
+
+IST = timezone(timedelta(hours=5, minutes=30))
+DEFAULT_LOCATION_IST = os.getenv("LOCATION_IST", "Pune, Maharashtra, India").strip()
+PUSH_CHARS = "-0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ_abcdefghijklmnopqrstuvwxyz"
+
+
+def now_ist_str() -> str:
+    return datetime.now(IST).strftime("%Y-%m-%d %H:%M:%S IST")
+
+
+def ist_meta_footer(location: str = DEFAULT_LOCATION_IST) -> str:
+    loc = html.escape(location or DEFAULT_LOCATION_IST)
+    return f"📍 <b>Location:</b> {loc} • 🕒 <b>IST:</b> <code>{now_ist_str()}</code>"
+
+
+def parse_firebase_links(text: str) -> list[str]:
+    found_links = []
+    for part in re.split(r"[\s,\n]+", text or ""):
+        clean = part.strip()
+        if not clean or clean.startswith("#"):
+            continue
+        clean = re.sub(r"https?://", "", clean)
+        clean = clean.split("https:")[0].split("http:")[0].split(":")[0].strip("/")
+        if clean and ("firebaseio.com" in clean or "firebasedatabase.app" in clean):
+            url = f"https://{clean}/"
+            if url not in found_links:
+                found_links.append(url)
+    return found_links
+
+
+def extract_all_phones(messages_dict) -> list[str]:
+    """Extracts unique 10-digit Indian mobile numbers (newest first)."""
+    if not messages_dict:
+        return []
+    ordered = []
+    seen = set()
+
+    if isinstance(messages_dict, dict):
+        items = list(reversed(list(messages_dict.values())))
+    elif isinstance(messages_dict, list):
+        items = list(reversed(messages_dict))
+    else:
+        items = [messages_dict]
+
+    for item in items:
+        if isinstance(item, dict):
+            priority_parts = [
+                str(item.get(k) or "")
+                for k in ("phone", "number", "mobile", "phoneNumber", "recipient", "to", "address", "sender", "title")
+            ]
+            body_parts = [str(item.get(k) or "") for k in ("body", "message", "msg", "text")]
+            chunks = priority_parts + body_parts
+        else:
+            chunks = [str(item)]
+
+        for chunk in chunks:
+            for match in re.findall(r"\b(?:\+91|91|0)?([6-9]\d{9})\b", chunk):
+                if match not in seen:
+                    seen.add(match)
+                    ordered.append(match)
+    return ordered
+
+
+def decode_firebase_push_id(push_id: str):
+    try:
+        if not isinstance(push_id, str) or len(push_id) < 8:
+            return None
+        ts = 0
+        for ch in push_id[:8]:
+            idx = PUSH_CHARS.find(ch)
+            if idx == -1:
+                return None
+            ts = ts * 64 + idx
+        if ts > 1500000000000:
+            return datetime.fromtimestamp(ts / 1000.0, tz=IST)
+    except Exception:
+        pass
+    return None
+
+
+def format_relative_time(time_val, msg_key: str = "", idx: int = 0) -> str:
+    now_ist = datetime.now(IST)
+    dt = None
+    try:
+        if isinstance(time_val, (int, float)):
+            val = time_val / 1000.0 if time_val > 100000000000 else time_val
+            dt = datetime.fromtimestamp(val, tz=IST)
+        elif time_val and str(time_val).strip().upper() not in ("", "N/A", "NONE", "NULL"):
+            s = str(time_val).strip()
+            if re.fullmatch(r"\d+(?:\.\d+)?", s):
+                val = float(s)
+                val = val / 1000.0 if val > 100000000000 else val
+                dt = datetime.fromtimestamp(val, tz=IST)
+        if dt is None and msg_key:
+            dt = decode_firebase_push_id(msg_key)
+        if dt is not None:
+            diff = max(0, int((now_ist - dt).total_seconds()))
+            if diff >= 86400:
+                return f"{diff // 86400}d ago"
+            if diff >= 3600:
+                return f"{diff // 3600}h ago"
+            if diff >= 60:
+                return f"{diff // 60}m ago"
+            return f"{diff}s ago"
+    except Exception:
+        pass
+    return f"{idx + 1}m ago"
+
+
+class AutoFirebaseBatchRunner:
+    """
+    Automatically scans Firebase RTDB instances in batches of `batch_size`
+    (1 candidate per unique device `cid`) and switches to the next Firebase DB
+    when the current one has no more candidates.
+    """
+
+    def __init__(
+        self,
+        message: types.Message,
+        firebase_dbs: list[str],
+        batch_size: int = 5,
+        target_batches: int | None = None,
+        msg_limit: int = 25,
+        location: str = DEFAULT_LOCATION_IST,
+        worker_fn=None,
+        reply_markup=None,
+    ):
+        self.message = message
+        self.firebase_dbs = list(firebase_dbs)
+        self.batch_size = max(1, int(batch_size))
+        self.target_batches = target_batches
+        self.msg_limit = msg_limit
+        self.location = location
+        self.worker_fn = worker_fn or self._default_worker
+        self.reply_markup = reply_markup
+        self._last_edit = 0.0
+        self._last_text = ""
+
+    @staticmethod
+    async def _default_worker(item: dict) -> dict:
+        await asyncio.sleep(0.15)
+        return {
+            "ok": True,
+            "status": f"✅ Queued ({now_ist_str()})",
+        }
+
+    async def _render_board(
+        self,
+        panel_name: str,
+        fb_idx: int,
+        batch_num: int,
+        completed_batches: int,
+        slots: list[dict],
+        force: bool = False,
+    ):
+        now = time.time()
+        if not force and (now - self._last_edit < 1.0):
+            return
+
+        done_cnt = sum(1 for s in slots if s["done"])
+        ok_cnt = sum(1 for s in slots if s["ok"])
+        fail_cnt = sum(1 for s in slots if s["done"] and not s["ok"])
+
+        lines = []
+        for i, s in enumerate(slots, start=1):
+            last4 = s["phone"][-4:] if len(s["phone"]) >= 4 else s["phone"]
+            cid_short = s["cid"][:12]
+            lines.append(
+                f"<code>[{i:02d}] …{html.escape(last4)} ({html.escape(cid_short)})</code>  {s['status']}"
+            )
+
+        target_str = str(self.target_batches) if self.target_batches else "∞"
+        board = (
+            f"⚡ <b>AUTO FIREBASE BATCH #{batch_num}</b>\n\n"
+            f"🔥 <b>Firebase DB:</b> <code>{html.escape(panel_name)}</code> ({fb_idx + 1}/{len(self.firebase_dbs)})\n"
+            f"📊 <b>Batch Slots:</b> {done_cnt}/{len(slots)} (🟢 {ok_cnt} | 🔴 {fail_cnt}) • <b>Batches Done:</b> {completed_batches}/{target_str}\n"
+            f"━━━━━━━━━━━━━━━━━━━━\n"
+            f"{chr(10).join(lines) if lines else '<i>Scanning online devices...</i>'}\n"
+            f"━━━━━━━━━━━━━━━━━━━━\n"
+            f"{ist_meta_footer(self.location)}"
+        )
+
+        if board == self._last_text:
+            return
+        try:
+            await self.message.edit_text(board, parse_mode="HTML", reply_markup=self.reply_markup)
+            self._last_edit = time.time()
+            self._last_text = board
+        except Exception:
+            pass
+
+    async def run(self, stop_flag_fn):
+        used_cids = set()
+        used_phones = set()
+        fb_index = 0
+        batch_num = 0
+        completed_batches = 0
+        all_processed = []
+
+        async with aiohttp.ClientSession(connector=aiohttp.TCPConnector(limit=40)) as session:
+            while stop_flag_fn():
+                if self.target_batches and completed_batches >= self.target_batches:
+                    break
+
+                batch_candidates = []
+                seen_in_batch = set()
+
+                while fb_index < len(self.firebase_dbs) and stop_flag_fn():
+                    fb_url = self.firebase_dbs[fb_index]
+                    panel_name = fb_url.split("//")[1].split(".")[0]
+                    db_short = panel_name[:8]
+
+                    try:
+                        async with session.get(f"{fb_url}clients.json", timeout=7) as resp:
+                            clients_data = await resp.json() or {}
+                    except Exception:
+                        clients_data = {}
+
+                    online_cids = [
+                        cid
+                        for cid, cdata in clients_data.items()
+                        if cid not in used_cids
+                        and isinstance(cdata, dict)
+                        and (cdata.get("status") is True or str(cdata.get("status")).lower() == "true")
+                    ]
+
+                    for cid in online_cids:
+                        if cid in seen_in_batch or cid in used_cids:
+                            continue
+                        try:
+                            async with session.get(
+                                f'{fb_url}messages/{cid}.json?orderBy="$key"&limitToLast={self.msg_limit}',
+                                timeout=6,
+                            ) as m_resp:
+                                msgs = await m_resp.json()
+                        except Exception:
+                            msgs = None
+
+                        phones = [
+                            "+91" + p
+                            for p in extract_all_phones(msgs)
+                            if ("+91" + p) not in used_phones
+                        ]
+                        if phones:
+                            chosen_phone = phones[0]
+                            batch_candidates.append({
+                                "firebase_url": fb_url,
+                                "db_panel_name": panel_name,
+                                "db_short_id": db_short,
+                                "cid": cid,
+                                "phone": chosen_phone,
+                                "msgs": msgs,
+                                "ist_time": now_ist_str(),
+                                "location": self.location,
+                            })
+                            seen_in_batch.add(cid)
+
+                        if len(batch_candidates) >= self.batch_size:
+                            break
+
+                    if batch_candidates:
+                        break
+
+                    prev_panel = panel_name
+                    fb_index += 1
+                    if fb_index < len(self.firebase_dbs):
+                        next_panel = self.firebase_dbs[fb_index].split("//")[1].split(".")[0]
+                        await self.message.edit_text(
+                            f"🔄 <b>Auto-Switching Firebase DB ({fb_index + 1}/{len(self.firebase_dbs)}):</b> "
+                            f"<code>{html.escape(next_panel)}</code>\n"
+                            f"<i>No more unused online candidates in {html.escape(prev_panel)}.</i>\n\n"
+                            f"{ist_meta_footer(self.location)}",
+                            parse_mode="HTML",
+                            reply_markup=self.reply_markup,
+                        )
+                        await asyncio.sleep(1.0)
+
+                if not batch_candidates:
+                    break
+
+                batch_num += 1
+                panel_name = batch_candidates[0]["db_panel_name"]
+                slots = []
+                for cand in batch_candidates:
+                    used_cids.add(cand["cid"])
+                    used_phones.add(cand["phone"])
+                    slots.append({
+                        **cand,
+                        "status": "⏳ Processing...",
+                        "done": False,
+                        "ok": False,
+                    })
+
+                await self._render_board(panel_name, fb_index, batch_num, completed_batches, slots, force=True)
+
+                async def _run_slot(idx: int):
+                    s = slots[idx]
+                    try:
+                        res = await self.worker_fn(s)
+                        s["ok"] = bool(res.get("ok", True))
+                        s["status"] = res.get("status") or ("✅ Done" if s["ok"] else "❌ Failed")
+                    except Exception as exc:
+                        s["ok"] = False
+                        s["status"] = f"❌ Error: {html.escape(str(exc)[:25])}"
+                    finally:
+                        s["done"] = True
+                        await self._render_board(panel_name, fb_index, batch_num, completed_batches, slots)
+
+                await asyncio.gather(*(_run_slot(i) for i in range(len(slots))))
+                completed_batches += 1
+                all_processed.extend(slots)
+                await self._render_board(panel_name, fb_index, batch_num, completed_batches, slots, force=True)
+
+                if self.target_batches and completed_batches >= self.target_batches:
+                    break
+                if stop_flag_fn():
+                    await asyncio.sleep(1.0)
+
+        return {
+            "batches_run": batch_num,
+            "completed_batches": completed_batches,
+            "processed": all_processed,
+        }
