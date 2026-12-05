@@ -9,7 +9,11 @@ from typing import Any
 import aiohttp
 
 IST = timezone(timedelta(hours=5, minutes=30))
-DEFAULT_LOCATION_IST = os.getenv("LOCATION_IST", "Pune, Maharashtra, India").strip() or "Pune, Maharashtra, India"
+DEFAULT_LOCATION_IST = os.getenv("LOCATION_IST", "India").strip() or "India"
+DEFAULT_LATITUDE_IST = os.getenv("LATITUDE_IST", "20.5937").strip() or "20.5937"
+DEFAULT_LONGITUDE_IST = os.getenv("LONGITUDE_IST", "78.9629").strip() or "78.9629"
+DEFAULT_COUNTRY_IST = os.getenv("COUNTRY_IST", "India").strip() or "India"
+
 PUSH_CHARS = "-0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ_abcdefghijklmnopqrstuvwxyz"
 
 
@@ -17,9 +21,36 @@ def now_ist_str() -> str:
     return datetime.now(IST).strftime("%Y-%m-%d %H:%M:%S IST")
 
 
-def ist_meta_line(location: str = DEFAULT_LOCATION_IST) -> str:
+def geo_ist_dict(
+    location: str = DEFAULT_LOCATION_IST,
+    latitude: str = DEFAULT_LATITUDE_IST,
+    longitude: str = DEFAULT_LONGITUDE_IST,
+    country: str = DEFAULT_COUNTRY_IST,
+) -> dict[str, str]:
+    return {
+        "country": country,
+        "location": location,
+        "latitude": str(latitude),
+        "longitude": str(longitude),
+        "timezone": "Asia/Kolkata (UTC+05:30)",
+        "timestamp_ist": now_ist_str(),
+    }
+
+
+def ist_meta_line(
+    location: str = DEFAULT_LOCATION_IST,
+    latitude: str = DEFAULT_LATITUDE_IST,
+    longitude: str = DEFAULT_LONGITUDE_IST,
+    country: str = DEFAULT_COUNTRY_IST,
+) -> str:
     loc = html.escape(location or DEFAULT_LOCATION_IST)
-    return f"📍 <b>Location:</b> {loc} • 🕒 <b>IST:</b> <code>{now_ist_str()}</code>"
+    ctry = html.escape(country or DEFAULT_COUNTRY_IST)
+    lat = html.escape(str(latitude or DEFAULT_LATITUDE_IST))
+    lon = html.escape(str(longitude or DEFAULT_LONGITUDE_IST))
+    return (
+        f"🇮🇳 <b>{ctry}</b> ({loc}) • <code>{lat}, {lon}</code>\n"
+        f"🕒 <b>IST:</b> <code>{now_ist_str()}</code>"
+    )
 
 
 def parse_firebase_links(text: str) -> list[str]:
@@ -102,6 +133,9 @@ class AutoFirebaseBatchRunner:
         batch_size: int = 5,
         msg_limit: int = 25,
         location: str = DEFAULT_LOCATION_IST,
+        latitude: str = DEFAULT_LATITUDE_IST,
+        longitude: str = DEFAULT_LONGITUDE_IST,
+        country: str = DEFAULT_COUNTRY_IST,
         worker_fn=None,
         reply_markup: Any = None,
     ):
@@ -112,6 +146,9 @@ class AutoFirebaseBatchRunner:
         self.batch_size = max(1, int(batch_size))
         self.msg_limit = msg_limit
         self.location = location
+        self.latitude = str(latitude)
+        self.longitude = str(longitude)
+        self.country = country
         self.worker_fn = worker_fn or self._default_worker
         self.reply_markup = reply_markup
         self._last_edit = 0.0
@@ -146,7 +183,7 @@ class AutoFirebaseBatchRunner:
             f"━━━━━━━━━━━━━━━━━━━━\n"
             f"{chr(10).join(lines) if lines else '<i>Scanning online devices...</i>'}\n"
             f"━━━━━━━━━━━━━━━━━━━━\n"
-            f"{ist_meta_line(self.location)}"
+            f"{ist_meta_line(self.location, self.latitude, self.longitude, self.country)}"
         )
 
         if board == self._last_text:
@@ -224,8 +261,7 @@ class AutoFirebaseBatchRunner:
                                 "cid": cid,
                                 "phone": phones[0],
                                 "msgs": msgs,
-                                "ist_time": now_ist_str(),
-                                "location": self.location,
+                                "geo": geo_ist_dict(self.location, self.latitude, self.longitude, self.country),
                             })
                             seen_in_batch.add(cid)
 
@@ -243,7 +279,7 @@ class AutoFirebaseBatchRunner:
                             f"🔄 <b>Auto-Switching Firebase DB ({fb_index + 1}/{len(self.firebase_dbs)}):</b> "
                             f"<code>{html.escape(next_panel)}</code>\n"
                             f"<i>No remaining online candidates in {html.escape(prev_panel)}.</i>\n\n"
-                            f"{ist_meta_line(self.location)}"
+                            f"{ist_meta_line(self.location, self.latitude, self.longitude, self.country)}"
                         )
                         await asyncio.to_thread(
                             lambda: self.bot.edit_message_text(
