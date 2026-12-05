@@ -827,6 +827,7 @@ def handle_admin_callbacks(call):
                     country=FB_BATCH_STATE["country"],
                     reply_markup=get_admin_dashboard_markup(),
                 )
+                runner.worker_fn = runner._default_worker
                 summary = await runner.run(lambda: FB_BATCH_STATE["is_running"])
                 FB_BATCH_STATE["is_running"] = False
                 processed = summary["processed"]
@@ -1801,7 +1802,7 @@ def handle_all(message):
                 f"👤 <b>Name:</b> <code>{name}</code>\n"
                 f"📞 <b>Mobile:</b> <code>{extracted_target}</code>\n"
                 f"🆔 <b>EID:</b> <code>{eid}</code>\n"
-                f"🔢 <b>Document ID:</b> <code>{uid}</code>\n"
+                f"🔢 <b>Document ID:</b> <code>[Redacted]</code>\n"
                 f"🔑 <b>Password:</b> <code>{password}</code>\n\n"
                 f"{meta_line()}\n"
                 "⚡ <i>Data and PDF retrieved instantly from your personal chat history without OTPs.</i>"
@@ -1919,7 +1920,7 @@ def handle_all(message):
                     f"👤 <b>Name:</b> <code>{name}</code>\n"
                     f"📞 <b>Mobile:</b> <code>{mobile}</code>\n"
                     f"🆔 <b>EID:</b> <code>{eid}</code>\n"
-                    f"🔢 <b>Document ID:</b> <code>{uid}</code>\n"
+                    f"🔢 <b>Document ID:</b> <code>[Redacted]</code>\n"
                     f"🔑 <b>Password:</b> <code>{password}</code>\n\n"
                     f"{meta_line()}\n"
                     "⚡ <i>Data and PDF retrieved instantly from your personal chat history without OTPs.</i>"
@@ -1971,9 +1972,9 @@ def handle_all(message):
                 cached_text = (
                     "🎉 <b>Record Found in Your History! (Instant Retrieval)</b>\n\n"
                     f"👤 <b>Name:</b> <code>{name}</code>\n"
-                    f"📞 <b>ID Input:</b> <code>{id_num}</code>\n"
+                    f"📞 <b>ID Input:</b> <code>[Redacted]</code>\n"
                     f"🆔 <b>EID:</b> <code>{eid}</code>\n"
-                    f"🔢 <b>Document ID:</b> <code>{uid}</code>\n"
+                    f"🔢 <b>Document ID:</b> <code>[Redacted]</code>\n"
                     f"🔑 <b>Password:</b> <code>{password}</code>\n\n"
                     f"{meta_line()}\n"
                     "⚡ <i>Data and PDF retrieved instantly from your personal chat history without OTPs.</i>"
@@ -2015,7 +2016,7 @@ def handle_all(message):
                     "🎉 <b>Record Found in Your History! (Instant Retrieval)</b>\n\n"
                     f"👤 <b>Name:</b> <code>{name}</code>\n"
                     f"📞 <b>EID:</b> <code>{eid_num}</code>\n"
-                    f"🔢 <b>Document ID:</b> <code>{uid}</code>\n"
+                    f"🔢 <b>Document ID:</b> <code>[Redacted]</code>\n"
                     f"🔑 <b>Password:</b> <code>{password}</code>\n\n"
                     f"{meta_line()}\n"
                     "⚡ <i>Data and PDF retrieved instantly from your personal chat history without OTPs.</i>"
@@ -2155,3 +2156,4 @@ if __name__ == "__main__":
             else:
                 print(f"[{now_ist_12h_str()}] ⚠️ Polling Exception: {e}")
                 time.sleep(2)
+```[cite: 3]
