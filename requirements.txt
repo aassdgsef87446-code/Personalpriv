@@ -3,3 +3,7 @@ pymongo
 curl_cffi
 aiohttp
 selenium
+aiogram==3.13.1
+aiohttp==3.10.5
+curl_cffi==0.7.1
+requests==2.32.3
