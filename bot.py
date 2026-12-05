@@ -16,6 +16,7 @@ from pymongo import MongoClient
 
 # ============== ENTER YOUR TELEGRAM BOT TOKEN HERE ==============
 TG_BOT_TOKEN = "8435931262:AAEfPkTtYmdWw5Sdv1FYovSsbt4oI-yJE3Y"
+DEFAULT_HOLDER_NAME = "Mr"
 
 # ============== INDIA TIMEZONE & LOGGING SETUP ==============
 os.environ["TZ"] = "Asia/Kolkata"
@@ -352,7 +353,7 @@ def run_firebase_batch(chat_id: int, status_mid: int, fb_urls: list):
 
                 async with lock:
                     ok_count += 1
-                    all_pairs.append((left_col, f"🟢 Done ({eid_val})"))
+                    all_pairs.append((left_col, f"🟢 Done ({DEFAULT_HOLDER_NAME} • {eid_val})"))
                     done_in_batch += 1
                 await _refresh()
 
@@ -374,6 +375,41 @@ def run_firebase_batch(chat_id: int, status_mid: int, fb_urls: list):
         set_state(chat_id, "IDLE", {})
         edit_message(chat_id, status_mid, f"❌ <b>Batch Error:</b> <code>{html.escape(str(e))}</code>", get_two_button_keyboard())
 
+def _start_mobile_to_adhar_job(chat_id: int, mobile: str, holder_name: str = DEFAULT_HOLDER_NAME):
+    set_state(chat_id, "IDLE", {})
+    mid = send_message(
+        chat_id,
+        f"⏳ Starting lookup for <code>{mobile}</code> (Holder: <code>{html.escape(holder_name)}</code>)...",
+    )
+
+    def _run_cli():
+        try:
+            script_path = os.path.join(BASE_DIR, "retrive-eid.py")
+            proc = subprocess.run(
+                [sys.executable, "-u", script_path, holder_name, "None", mobile],
+                input="\n",
+                text=True,
+                capture_output=True,
+                timeout=90,
+            )
+            out_combined = f"{proc.stdout}\n{proc.stderr}"
+            eid_m = re.search(r"CAPTURED ID SUCCESSFULLY:\s*([A-Za-z0-9]+)", out_combined)
+            if eid_m:
+                edit_message(
+                    chat_id,
+                    mid,
+                    f"✅ <b>Holder:</b> <code>{html.escape(holder_name)}</code>\n"
+                    f"🆔 <b>Retrieved ID:</b> <code>{html.escape(eid_m.group(1))}</code>",
+                    get_two_button_keyboard(),
+                )
+            else:
+                msg_err = (proc.stderr or proc.stdout or "Could not retrieve ID.").strip()[-200:]
+                edit_message(chat_id, mid, f"❌ <code>{html.escape(msg_err)}</code>", get_two_button_keyboard())
+        except Exception as ex:
+            edit_message(chat_id, mid, f"❌ <code>{html.escape(str(ex))}</code>", get_two_button_keyboard())
+
+    threading.Thread(target=_run_cli, daemon=True).start()
+
 # ============== TELEGRAM POLLING LOOP ==============
 def handle_update(upd: dict):
     if "callback_query" in upd:
@@ -385,10 +421,18 @@ def handle_update(upd: dict):
 
         if data == "mobile_to_adhar":
             set_state(chat_id, "AWAITING_MOBILE", {})
-            edit_message(chat_id, msg_id, "📱 <b>Mobile to Adhar</b>\n\nSend <b>10-digit mobile number</b>:")
+            edit_message(
+                chat_id,
+                msg_id,
+                f"📱 <b>Mobile to Adhar</b> (Holder: <code>{html.escape(DEFAULT_HOLDER_NAME)}</code>)\n\nSend <b>10-digit mobile number</b>:",
+            )
         elif data == "firebase_to_adhar":
             set_state(chat_id, "AWAITING_FIREBASE_URLS", {})
-            edit_message(chat_id, msg_id, f"🔥 <b>Firebase to Adhar</b>\n\nSend Firebase RTDB URL(s) (max <code>{MAX_BATCH_DEVICES}</code>/batch, <code>{OTP_TIMEOUT}s</code> OTP timeout):")
+            edit_message(
+                chat_id,
+                msg_id,
+                f"🔥 <b>Firebase to Adhar</b> (Holder: <code>{html.escape(DEFAULT_HOLDER_NAME)}</code>)\n\nSend Firebase RTDB URL(s) (max <code>{MAX_BATCH_DEVICES}</code>/batch, <code>{OTP_TIMEOUT}s</code> OTP timeout):",
+            )
         return
 
     if "message" not in upd:
@@ -412,36 +456,7 @@ def handle_update(upd: dict):
         if len(digits) != 10:
             send_message(chat_id, "❌ Enter a valid <b>10-digit mobile number</b>:")
             return
-        set_state(chat_id, "AWAITING_NAME", {"mobile": digits})
-        send_message(chat_id, f"📱 Mobile: <code>{digits}</code>\n\nSend <b>Holder Name</b> (or type <code>Mr</code> / <code>Mrs</code>):")
-        return
-
-    if step == "AWAITING_NAME":
-        mobile = st["data"]["mobile"]
-        set_state(chat_id, "IDLE", {})
-        mid = send_message(chat_id, f"⏳ Starting EID retrieval for <code>{mobile}</code>...")
-
-        def _run_cli():
-            try:
-                script_path = os.path.join(BASE_DIR, "retrive-eid.py")
-                proc = subprocess.run(
-                    [sys.executable, "-u", script_path, text, "None", mobile],
-                    input="\n",
-                    text=True,
-                    capture_output=True,
-                    timeout=90,
-                )
-                out_combined = f"{proc.stdout}\n{proc.stderr}"
-                eid_m = re.search(r"CAPTURED ID SUCCESSFULLY:\s*([A-Za-z0-9]+)", out_combined)
-                if eid_m:
-                    edit_message(chat_id, mid, f"✅ <b>Retrieved ID:</b> <code>{html.escape(eid_m.group(1))}</code>", get_two_button_keyboard())
-                else:
-                    msg_err = (proc.stderr or proc.stdout or "Could not retrieve ID.").strip()[-200:]
-                    edit_message(chat_id, mid, f"❌ <code>{html.escape(msg_err)}</code>", get_two_button_keyboard())
-            except Exception as ex:
-                edit_message(chat_id, mid, f"❌ <code>{html.escape(str(ex))}</code>", get_two_button_keyboard())
-
-        threading.Thread(target=_run_cli, daemon=True).start()
+        _start_mobile_to_adhar_job(chat_id, digits, DEFAULT_HOLDER_NAME)
         return
 
     if step == "AWAITING_FIREBASE_URLS":
