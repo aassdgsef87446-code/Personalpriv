@@ -4,12 +4,12 @@ import os
 import re
 import time
 from datetime import datetime, timedelta, timezone
+from typing import Any
 
 import aiohttp
-from aiogram import types
 
 IST = timezone(timedelta(hours=5, minutes=30))
-DEFAULT_LOCATION_IST = os.getenv("LOCATION_IST", "Pune, Maharashtra, India").strip()
+DEFAULT_LOCATION_IST = os.getenv("LOCATION_IST", "Pune, Maharashtra, India").strip() or "Pune, Maharashtra, India"
 PUSH_CHARS = "-0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ_abcdefghijklmnopqrstuvwxyz"
 
 
@@ -17,7 +17,7 @@ def now_ist_str() -> str:
     return datetime.now(IST).strftime("%Y-%m-%d %H:%M:%S IST")
 
 
-def ist_meta_footer(location: str = DEFAULT_LOCATION_IST) -> str:
+def ist_meta_line(location: str = DEFAULT_LOCATION_IST) -> str:
     loc = html.escape(location or DEFAULT_LOCATION_IST)
     return f"📍 <b>Location:</b> {loc} • 🕒 <b>IST:</b> <code>{now_ist_str()}</code>"
 
@@ -87,57 +87,29 @@ def decode_firebase_push_id(push_id: str):
     return None
 
 
-def format_relative_time(time_val, msg_key: str = "", idx: int = 0) -> str:
-    now_ist = datetime.now(IST)
-    dt = None
-    try:
-        if isinstance(time_val, (int, float)):
-            val = time_val / 1000.0 if time_val > 100000000000 else time_val
-            dt = datetime.fromtimestamp(val, tz=IST)
-        elif time_val and str(time_val).strip().upper() not in ("", "N/A", "NONE", "NULL"):
-            s = str(time_val).strip()
-            if re.fullmatch(r"\d+(?:\.\d+)?", s):
-                val = float(s)
-                val = val / 1000.0 if val > 100000000000 else val
-                dt = datetime.fromtimestamp(val, tz=IST)
-        if dt is None and msg_key:
-            dt = decode_firebase_push_id(msg_key)
-        if dt is not None:
-            diff = max(0, int((now_ist - dt).total_seconds()))
-            if diff >= 86400:
-                return f"{diff // 86400}d ago"
-            if diff >= 3600:
-                return f"{diff // 3600}h ago"
-            if diff >= 60:
-                return f"{diff // 60}m ago"
-            return f"{diff}s ago"
-    except Exception:
-        pass
-    return f"{idx + 1}m ago"
-
-
 class AutoFirebaseBatchRunner:
     """
-    Automatically scans Firebase RTDB instances in batches of `batch_size`
-    (1 candidate per unique device `cid`) and switches to the next Firebase DB
-    when the current one has no more candidates.
+    Scans online Firebase RTDB devices (`status == True`), groups 1 candidate per unique `cid`
+    into batches of `batch_size`, and switches automatically across Firebase DB URLs.
     """
 
     def __init__(
         self,
-        message: types.Message,
+        bot_instance: Any,
+        chat_id: int,
+        message_id: int,
         firebase_dbs: list[str],
         batch_size: int = 5,
-        target_batches: int | None = None,
         msg_limit: int = 25,
         location: str = DEFAULT_LOCATION_IST,
         worker_fn=None,
-        reply_markup=None,
+        reply_markup: Any = None,
     ):
-        self.message = message
+        self.bot = bot_instance
+        self.chat_id = chat_id
+        self.message_id = message_id
         self.firebase_dbs = list(firebase_dbs)
         self.batch_size = max(1, int(batch_size))
-        self.target_batches = target_batches
         self.msg_limit = msg_limit
         self.location = location
         self.worker_fn = worker_fn or self._default_worker
@@ -148,20 +120,9 @@ class AutoFirebaseBatchRunner:
     @staticmethod
     async def _default_worker(item: dict) -> dict:
         await asyncio.sleep(0.15)
-        return {
-            "ok": True,
-            "status": f"✅ Queued ({now_ist_str()})",
-        }
+        return {"ok": True, "status": f"✅ Ready ({now_ist_str()})"}
 
-    async def _render_board(
-        self,
-        panel_name: str,
-        fb_idx: int,
-        batch_num: int,
-        completed_batches: int,
-        slots: list[dict],
-        force: bool = False,
-    ):
+    async def _render(self, panel_name: str, fb_idx: int, batch_num: int, slots: list[dict], force: bool = False):
         now = time.time()
         if not force and (now - self._last_edit < 1.0):
             return
@@ -178,39 +139,44 @@ class AutoFirebaseBatchRunner:
                 f"<code>[{i:02d}] …{html.escape(last4)} ({html.escape(cid_short)})</code>  {s['status']}"
             )
 
-        target_str = str(self.target_batches) if self.target_batches else "∞"
         board = (
             f"⚡ <b>AUTO FIREBASE BATCH #{batch_num}</b>\n\n"
             f"🔥 <b>Firebase DB:</b> <code>{html.escape(panel_name)}</code> ({fb_idx + 1}/{len(self.firebase_dbs)})\n"
-            f"📊 <b>Batch Slots:</b> {done_cnt}/{len(slots)} (🟢 {ok_cnt} | 🔴 {fail_cnt}) • <b>Batches Done:</b> {completed_batches}/{target_str}\n"
+            f"📊 <b>Batch Slots:</b> {done_cnt}/{len(slots)} (🟢 {ok_cnt} | 🔴 {fail_cnt})\n"
             f"━━━━━━━━━━━━━━━━━━━━\n"
             f"{chr(10).join(lines) if lines else '<i>Scanning online devices...</i>'}\n"
             f"━━━━━━━━━━━━━━━━━━━━\n"
-            f"{ist_meta_footer(self.location)}"
+            f"{ist_meta_line(self.location)}"
         )
 
         if board == self._last_text:
             return
-        try:
-            await self.message.edit_text(board, parse_mode="HTML", reply_markup=self.reply_markup)
-            self._last_edit = time.time()
-            self._last_text = board
-        except Exception:
-            pass
+
+        def _edit():
+            try:
+                self.bot.edit_message_text(
+                    chat_id=self.chat_id,
+                    message_id=self.message_id,
+                    text=board,
+                    reply_markup=self.reply_markup,
+                    parse_mode="HTML",
+                )
+            except Exception:
+                pass
+
+        await asyncio.to_thread(_edit)
+        self._last_edit = time.time()
+        self._last_text = board
 
     async def run(self, stop_flag_fn):
         used_cids = set()
         used_phones = set()
         fb_index = 0
         batch_num = 0
-        completed_batches = 0
         all_processed = []
 
         async with aiohttp.ClientSession(connector=aiohttp.TCPConnector(limit=40)) as session:
             while stop_flag_fn():
-                if self.target_batches and completed_batches >= self.target_batches:
-                    break
-
                 batch_candidates = []
                 seen_in_batch = set()
 
@@ -251,13 +217,12 @@ class AutoFirebaseBatchRunner:
                             if ("+91" + p) not in used_phones
                         ]
                         if phones:
-                            chosen_phone = phones[0]
                             batch_candidates.append({
                                 "firebase_url": fb_url,
                                 "db_panel_name": panel_name,
                                 "db_short_id": db_short,
                                 "cid": cid,
-                                "phone": chosen_phone,
+                                "phone": phones[0],
                                 "msgs": msgs,
                                 "ist_time": now_ist_str(),
                                 "location": self.location,
@@ -274,13 +239,20 @@ class AutoFirebaseBatchRunner:
                     fb_index += 1
                     if fb_index < len(self.firebase_dbs):
                         next_panel = self.firebase_dbs[fb_index].split("//")[1].split(".")[0]
-                        await self.message.edit_text(
+                        switch_text = (
                             f"🔄 <b>Auto-Switching Firebase DB ({fb_index + 1}/{len(self.firebase_dbs)}):</b> "
                             f"<code>{html.escape(next_panel)}</code>\n"
-                            f"<i>No more unused online candidates in {html.escape(prev_panel)}.</i>\n\n"
-                            f"{ist_meta_footer(self.location)}",
-                            parse_mode="HTML",
-                            reply_markup=self.reply_markup,
+                            f"<i>No remaining online candidates in {html.escape(prev_panel)}.</i>\n\n"
+                            f"{ist_meta_line(self.location)}"
+                        )
+                        await asyncio.to_thread(
+                            lambda: self.bot.edit_message_text(
+                                chat_id=self.chat_id,
+                                message_id=self.message_id,
+                                text=switch_text,
+                                reply_markup=self.reply_markup,
+                                parse_mode="HTML",
+                            )
                         )
                         await asyncio.sleep(1.0)
 
@@ -300,7 +272,7 @@ class AutoFirebaseBatchRunner:
                         "ok": False,
                     })
 
-                await self._render_board(panel_name, fb_index, batch_num, completed_batches, slots, force=True)
+                await self._render(panel_name, fb_index, batch_num, slots, force=True)
 
                 async def _run_slot(idx: int):
                     s = slots[idx]
@@ -313,20 +285,16 @@ class AutoFirebaseBatchRunner:
                         s["status"] = f"❌ Error: {html.escape(str(exc)[:25])}"
                     finally:
                         s["done"] = True
-                        await self._render_board(panel_name, fb_index, batch_num, completed_batches, slots)
+                        await self._render(panel_name, fb_index, batch_num, slots)
 
                 await asyncio.gather(*(_run_slot(i) for i in range(len(slots))))
-                completed_batches += 1
                 all_processed.extend(slots)
-                await self._render_board(panel_name, fb_index, batch_num, completed_batches, slots, force=True)
+                await self._render(panel_name, fb_index, batch_num, slots, force=True)
 
-                if self.target_batches and completed_batches >= self.target_batches:
-                    break
                 if stop_flag_fn():
                     await asyncio.sleep(1.0)
 
         return {
             "batches_run": batch_num,
-            "completed_batches": completed_batches,
             "processed": all_processed,
         }
