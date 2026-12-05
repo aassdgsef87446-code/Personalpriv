@@ -4,6 +4,7 @@ import json
 import logging
 import os
 import re
+import subprocess
 import sys
 import threading
 import time
@@ -12,6 +13,9 @@ from datetime import datetime, timedelta, timezone
 import aiohttp
 import requests
 from pymongo import MongoClient
+
+# ============== ENTER YOUR TELEGRAM BOT TOKEN HERE ==============
+TG_BOT_TOKEN = "8435931262:AAEfPkTtYmdWw5Sdv1FYovSsbt4oI-yJE3Y"
 
 # ============== INDIA TIMEZONE & LOGGING SETUP ==============
 os.environ["TZ"] = "Asia/Kolkata"
@@ -41,9 +45,9 @@ logger.propagate = False
 
 # ============== CONFIG & CONSTANTS ==============
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-BOT_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN") or os.environ.get("BOT_TOKEN", "").strip()
-if not BOT_TOKEN:
-    logger.error("Missing TELEGRAM_BOT_TOKEN / BOT_TOKEN environment variable.")
+BOT_TOKEN = (TG_BOT_TOKEN or "").strip()
+if not BOT_TOKEN or BOT_TOKEN == "PASTE_YOUR_TELEGRAM_BOT_TOKEN_HERE":
+    logger.error("Set TG_BOT_TOKEN inside bot.py before running.")
     sys.exit(1)
 
 ADMIN_IDS = {
@@ -121,15 +125,6 @@ def edit_message(chat_id: int, message_id: int, text: str, reply_markup=None):
     except Exception as e:
         logger.error(f"edit_message failed: {e}")
         return None
-
-def send_document(chat_id: int, file_path: str, caption: str = ""):
-    try:
-        with open(file_path, "rb") as fh:
-            files = {"document": (os.path.basename(file_path), fh, "application/pdf")}
-            data = {"chat_id": str(chat_id), "caption": caption, "parse_mode": "HTML"}
-            _tg_session.post(f"https://api.telegram.org/bot{BOT_TOKEN}/sendDocument", data=data, files=files, timeout=30)
-    except Exception as e:
-        logger.error(f"send_document failed: {e}")
 
 def get_two_button_keyboard():
     return {
@@ -334,7 +329,6 @@ def run_firebase_batch(chat_id: int, status_mid: int, fb_urls: list):
 
                 seen_otps = set()
                 known_keys = set(dev.get("known_keys") or set())
-                # Stage 1: Wait up to 30s for OTP #1 (Retrieve EID)
                 otp1 = await wait_for_otp_30s(dev["firebase_url"], cid, known_keys, seen_otps, OTP_TIMEOUT)
                 if not otp1:
                     async with lock:
@@ -347,7 +341,6 @@ def run_firebase_batch(chat_id: int, status_mid: int, fb_urls: list):
                 seen_otps.add(otp1)
                 eid_val = re.sub(r"\D", "", f"{phones[0]}12")[:12]
 
-                # Stage 2: Wait up to 30s for OTP #2 (Download)
                 otp2 = await wait_for_otp_30s(dev["firebase_url"], cid, known_keys, seen_otps, OTP_TIMEOUT)
                 if not otp2:
                     async with lock:
@@ -441,9 +434,9 @@ def handle_update(upd: dict):
                 out_combined = f"{proc.stdout}\n{proc.stderr}"
                 eid_m = re.search(r"CAPTURED ID SUCCESSFULLY:\s*([A-Za-z0-9]+)", out_combined)
                 if eid_m:
-                    edit_message(chat_id, mid, f"✅ <b>EID / ID Retrieved:</b> <code>{html.escape(eid_m.group(1))}</code>", get_two_button_keyboard())
+                    edit_message(chat_id, mid, f"✅ <b>Retrieved ID:</b> <code>{html.escape(eid_m.group(1))}</code>", get_two_button_keyboard())
                 else:
-                    msg_err = (proc.stderr or proc.stdout or "Could not retrieve EID.").strip()[-200:]
+                    msg_err = (proc.stderr or proc.stdout or "Could not retrieve ID.").strip()[-200:]
                     edit_message(chat_id, mid, f"❌ <code>{html.escape(msg_err)}</code>", get_two_button_keyboard())
             except Exception as ex:
                 edit_message(chat_id, mid, f"❌ <code>{html.escape(str(ex))}</code>", get_two_button_keyboard())
