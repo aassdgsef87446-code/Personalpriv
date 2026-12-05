@@ -6,3 +6,12 @@ ddddocr
 pymupdf
 phonenumbers
 pymongo
+aiohttp
+
+
+
+
+
+
+
+
